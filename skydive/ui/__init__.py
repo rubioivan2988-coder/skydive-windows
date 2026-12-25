@@ -1,0 +1,1 @@
+"""SkyDive Qt UI package."""

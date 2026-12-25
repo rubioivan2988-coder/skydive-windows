@@ -1,0 +1,95 @@
+name: Build Windows Executable
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONIOENCODING: utf-8
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest pyinstaller
+
+      - name: Generate application icons
+        run: python -m assets.icon
+
+      - name: Run unit & offscreen UI tests on Windows
+        run: pytest -v
+
+      - name: Verify Win32 INPUT struct size on x64
+        run: |
+          python -c "import ctypes; from skydive.drivers.win32_input import INPUT; s = ctypes.sizeof(INPUT); print('sizeof(INPUT)=', s); assert s == 40, f'Expected 40 on x64, got {s}'"
+
+      - name: Run source self-test on Windows
+        run: python -m skydive --self-test
+
+      - name: Build Windows executables with PyInstaller
+        run: python scripts/build_windows.py
+
+      - name: Smoke-test compiled SkyDive-Windows-x64.exe
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $proc = Start-Process -FilePath ".\dist\SkyDive-Windows-x64.exe" -ArgumentList "--self-test" -Wait -PassThru -NoNewWindow
+          Write-Host "EXE exit code: $($proc.ExitCode)"
+          if ($proc.ExitCode -ne 0) {
+            exit $proc.ExitCode
+          }
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SkyDive-Windows-Binaries
+          path: |
+            dist/SkyDive-Windows-x64.exe
+            dist/SkyDive-Windows-Portable-x64.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "SkyDive para Windows ${{ github.ref_name }}"
+          body: |
+            ### SkyDive para Windows — Ejecutable listo para usar
+
+            - **`SkyDive-Windows-x64.exe`**: Ejecutable único portátil (haz doble clic, no requiere instalar Python).
+            - **`SkyDive-Windows-Portable-x64.zip`**: Versión en carpeta portátil con arranque más rápido.
+
+            #### Inicio rápido
+            1. Abre `SkyDive-Windows-x64.exe` (si Windows SmartScreen pregunta, elige *Más información → Ejecutar de todas formas*).
+            2. Pruébalo al instante en **Modo Demo** o pulsa **⚙** para pegar tu clave gratuita de [Google Gemini (AI Studio)](https://aistudio.google.com/apikey), OpenAI u Ollama local.
+            3. Pulsa `Ctrl + Shift + Space` para hablar y **`Esc` dos veces** (o mueve tu ratón) para detenerlo al instante.
+
+            *Compilado y verificado automáticamente en `windows-latest` (`--self-test` OK).*
+          files: |
+            dist/SkyDive-Windows-x64.exe
+            dist/SkyDive-Windows-Portable-x64.zip
+          draft: false
+          prerelease: false
